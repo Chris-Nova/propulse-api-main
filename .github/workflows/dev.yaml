@@ -1,0 +1,80 @@
+name: Python App development Deployment CI
+
+on:
+  push:
+    branches: [ development ]
+
+jobs:
+  build-and-deploy:
+    name: Build and Deploy Container
+    runs-on: [self-hosted, propulse-api]
+
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Write Secrets to .env
+        run: |
+          echo "PORT=7000" >> .env
+          echo "SECRET_KEY=${{ secrets.SECRET_KEY }}" >> .env
+          echo "DEBUG=${{ secrets.DEBUG }}" >> .env
+          echo "DJANGO_SETTINGS_MODULE=${{ secrets.DJANGO_SETTINGS_MODULE }}" >> .env
+          echo "DB_HOST=${{ secrets.DB_HOST }}" >> .env
+          echo "DB_PORT=${{ secrets.DB_PORT }}" >> .env
+          echo "DB_NAME=${{ secrets.DB_NAME }}" >> .env
+          echo "DB_USER=${{ secrets.DB_USER }}" >> .env
+          echo "DB_PASSWORD=${{ secrets.DB_PASSWORD }}" >> .env
+          echo "DB_URL=${{ secrets.DB_URL }}" >> .env
+          echo "CORS_ALLOWED_ORIGINS=${{ secrets.CORS_ALLOWED_ORIGINS }}" >> .env
+          echo "ALLOWED_HOSTS=${{ secrets.ALLOWED_HOSTS }}" >> .env
+          echo "TWO_FACTOR_ISSUER_NAME=${{ secrets.TWO_FACTOR_ISSUER_NAME }}" >> .env
+          echo "BREVO_API_KEY=${{ secrets.BREVO_API_KEY }}" >> .env
+          echo "DEFAULT_FROM_EMAIL=${{ secrets.DEFAULT_FROM_EMAIL  }}" >> .env
+          echo "DEFAULT_FROM_NAME=${{ secrets.DEFAULT_FROM_NAME  }}" >> .env
+          echo "GOOGLE_OAUTH2_CLIENT_ID=${{ secrets.GOOGLE_OAUTH2_CLIENT_ID }}" >> .env
+          echo "GOOGLE_OAUTH2_CLIENT_SECRET=${{ secrets.GOOGLE_OAUTH2_CLIENT_SECRET }}" >> .env
+          echo "FRONTEND_URL=${{ secrets.FRONTEND_URL }}" >> .env
+
+      - name: Set .env permissions
+        run: chmod 600 .env
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Optional Tests
+        run: pytest || true  # Remove '|| true' to fail on test errors
+
+      - name: Build Docker image
+        run: |
+          sudo docker build \
+            --build-arg DJANGO_SETTINGS_MODULE="${{ secrets.DJANGO_SETTINGS_MODULE }}" \
+            --build-arg SECRET_KEY="${{ secrets.SECRET_KEY }}" \
+            -t jada-server-prod -f prod.Dockerfile .
+        shell: /usr/bin/bash -e {0}
+
+      - name: Stop existing container
+        run: |
+          CONTAINER_NAME=jada-server-prod
+          if [ "$(sudo docker ps -aq -f name=$CONTAINER_NAME)" ]; then
+            echo "Stopping and removing existing container..."
+            sudo docker stop $CONTAINER_NAME || true
+            sudo docker rm $CONTAINER_NAME || true
+          else
+            echo "No container named $CONTAINER_NAME is running."
+          fi
+        shell: /usr/bin/bash -e {0}
+
+      - name: Run Docker container
+        run: |
+          sudo docker run -d \
+            --name jada-server-prod \
+            --env DJANGO_SETTINGS_MODULE=${{ secrets.DJANGO_SETTINGS_MODULE }} \
+            --env-file .env \
+            -p 7000:7000 \
+            --restart always \
+            jada-server-prod
+        shell: /usr/bin/bash -e {0}

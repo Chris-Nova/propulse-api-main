@@ -1,0 +1,91 @@
+name: Python App development Deployment CI
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-and-deploy:
+    name: Build and Deploy Container
+    runs-on: [self-hosted, propulse-api]
+
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Write Secrets to .env
+        run: |
+          echo "PORT=7000" >> .env
+          echo "SECRET_KEY=${{ secrets.SECRET_KEY }}" >> .env
+          echo "DEBUG=${{ secrets.DEBUG }}" >> .env
+          echo "DJANGO_SETTINGS_MODULE=${{ secrets.DJANGO_SETTINGS_MODULE }}" >> .env
+          echo "DB_HOST=${{ secrets.DB_HOST }}" >> .env
+          echo "DB_PORT=${{ secrets.DB_PORT }}" >> .env
+          echo "DB_NAME=${{ secrets.DB_NAME }}" >> .env
+          echo "DB_USER=${{ secrets.DB_USER }}" >> .env
+          echo "DB_PASSWORD=${{ secrets.DB_PASSWORD }}" >> .env
+          echo "DB_URL=${{ secrets.DB_URL }}" >> .env
+          echo "CORS_ALLOWED_ORIGINS=${{ secrets.CORS_ALLOWED_ORIGINS }}" >> .env
+          echo "ALLOWED_HOSTS=${{ secrets.ALLOWED_HOSTS }}" >> .env
+          echo "TWO_FACTOR_ISSUER_NAME=${{ secrets.TWO_FACTOR_ISSUER_NAME }}" >> .env
+          echo "BREVO_API_KEY=${{ secrets.BREVO_API_KEY }}" >> .env
+          echo "DEFAULT_FROM_EMAIL=${{ secrets.DEFAULT_FROM_EMAIL  }}" >> .env
+          echo "DEFAULT_FROM_NAME=${{ secrets.DEFAULT_FROM_NAME  }}" >> .env
+          echo "GOOGLE_OAUTH2_CLIENT_ID=${{ secrets.GOOGLE_OAUTH2_CLIENT_ID }}" >> .env
+          echo "GOOGLE_OAUTH2_CLIENT_SECRET=${{ secrets.GOOGLE_OAUTH2_CLIENT_SECRET }}" >> .env
+          echo "FRONTEND_URL=${{ secrets.FRONTEND_URL }}" >> .env
+          echo "STRIPE_SECRET_KEY=${{ secrets.STRIPE_SECRET_KEY }}" >> .env
+          echo "STRIPE_WEBHOOK_SECRET=${{ secrets.STRIPE_WEBHOOK_SECRET }}" >> .env
+
+      - name: Set .env permissions
+        run: chmod 600 .env
+
+      - name: Check Docker and build context
+        run: |
+          echo "Checking Docker status..."
+          sudo docker info || echo "Docker info failed"
+          sudo docker version || echo "Docker version failed"
+          echo "Checking build context size..."
+          du -sh . || echo "du failed"
+          echo "Listing files to be copied..."
+          find . -type f | head -20 || echo "find failed"
+        shell: /usr/bin/bash -e {0}
+
+      - name: Build Docker image
+        timeout-minutes: 30
+        run: |
+          echo "Starting Docker build at $(date)"
+          echo "Working directory: $(pwd)"
+          echo "Dockerfile exists: $(test -f Dockerfile && echo 'yes' || echo 'no')"
+          echo "Requirements.txt exists: $(test -f requirements.txt && echo 'yes' || echo 'no')"
+          
+          # Use unbuffered output
+          export PYTHONUNBUFFERED=1
+          
+          # Build with verbose output
+          sudo docker build \
+            --progress=plain \
+            --build-arg DJANGO_SETTINGS_MODULE="${{ secrets.DJANGO_SETTINGS_MODULE }}" \
+            --build-arg SECRET_KEY="${{ secrets.SECRET_KEY }}" \
+            -t propulse-api -f Dockerfile . || {
+            echo "Docker build failed with exit code: $?"
+            exit 1
+          }
+          
+          echo "Docker build completed at $(date)"
+        shell: /usr/bin/bash {0}
+
+      - name: Stop existing containers
+        run: |
+          echo "Stopping docker-compose containers..."
+          sudo docker compose down -v || true
+          echo "Stopping and removing old propulse-api container (if exists)..."
+          # Force stop and remove the old standalone container
+          sudo docker stop propulse-api 2>/dev/null || echo "propulse-api container not running"
+          sudo docker rm propulse-api 2>/dev/null || echo "propulse-api container not found"
+          echo "Cleanup completed"
+        shell: /usr/bin/bash -e {0}
+
+      - name: Start all services with docker-compose
+        run: |
+          sudo docker compose up -d --build
+        shell: /usr/bin/bash -e {0}

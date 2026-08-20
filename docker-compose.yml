@@ -1,0 +1,123 @@
+services:
+  # Redis for WebSocket channel layers
+  redis:
+    image: redis:7-alpine
+    container_name: propulse_redis
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    networks:
+      - propulse_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Django Web Application (HTTP requests via Gunicorn)
+  web:
+    image: propulse-api:latest
+    build:
+      context: .
+      args:
+        - SECRET_KEY=${SECRET_KEY}
+    container_name: propulse-api
+    restart: always
+    command: >
+      sh -c "
+        python manage.py makemigrations --noinput &&
+        python manage.py migrate --noinput &&
+        python manage.py collectstatic --noinput --clear &&
+        gunicorn --bind 0.0.0.0:7000 --workers $${WORKERS:-3} --timeout 120 --access-logfile - --error-logfile - propulse.wsgi:application
+      "
+    volumes:
+      - propulse_media_volume:/app/media
+    ports:
+      - "7000:7000"  # Map host port 7000 to container port 7000 (matches domain)
+    # Load most variables from .env file
+    env_file:
+      - .env
+    # Override specific variables if needed
+    environment:
+      - DJANGO_SETTINGS_MODULE=propulse.settings.production
+      - SECRET_KEY=${SECRET_KEY}
+      - REDIS_URL=redis://redis:6379/1
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - WORKERS=3
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - propulse_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Django WebSocket Application (WebSocket connections via Daphne)
+  websocket:
+    image: propulse-api:latest
+    build:
+      context: .
+      args:
+        - SECRET_KEY=${SECRET_KEY}
+    container_name: propulse_project_websocket
+    restart: always
+    command: >
+      sh -c "
+        python manage.py makemigrations --noinput &&
+        python manage.py migrate --noinput &&
+        daphne -b 0.0.0.0 -p 8001 --verbosity 2 propulse.asgi:application
+      "
+    volumes:
+      - propulse_media_volume:/app/media
+    ports:
+      - "8082:8001"  # Map host port 8082 to container port 8001 (WebSocket)
+    env_file:
+      - .env
+    environment:
+      - DJANGO_SETTINGS_MODULE=propulse.settings.production
+      - SECRET_KEY=${SECRET_KEY}
+      - REDIS_URL=redis://redis:6379/1
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - propulse_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Service to check database connectivity
+  db-check:
+    image: postgres:16-alpine
+    command: >
+      sh -c "
+        until pg_isready -h ${DB_HOST} -p ${DB_PORT} -U ${DB_USER}; do
+          echo 'Waiting for database...';
+          sleep 2;
+        done;
+        echo 'Database is ready!';
+      "
+    env_file:
+      - .env
+    networks:
+      - propulse_network
+
+volumes:
+  propulse_media_volume:
+  redis_data:
+
+networks:
+  propulse_network:
+    driver: bridge
